@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import numpy as np
 
-from torchsig.signals.builder import BaseSignalGenerator
+from torchsig.signals.builder import BaseSignalGenerator, get_optional_metadata
+from torchsig.signals.builders.analog_messages import (
+    ANALOG_MESSAGE_MODEL_KEY,
+    DEFAULT_ANALOG_MESSAGE_MODEL,
+    validate_analog_message_model,
+    voice_message,
+)
 from torchsig.signals.signal_types import Signal
 from torchsig.utils.dsp import (
     TorchSigComplexDataType,
@@ -23,6 +29,7 @@ def am_modulator(
     sample_rate: float,
     num_samples: int,
     rng: np.random.Generator | None = None,
+    message_model: str = DEFAULT_ANALOG_MESSAGE_MODEL,
 ) -> np.ndarray:
     """Amplitude Modulator (AM) signal generator.
 
@@ -34,6 +41,10 @@ def am_modulator(
         sample_rate: Sampling rate for the IQ signal (Hz).
         num_samples: Number of IQ samples to produce.
         rng: Random number generator for reproducibility. If None, creates a new default generator.
+        message_model: Message (audio) model to modulate. ``"noise"`` (default)
+            uses band-limited Gaussian noise; ``"voice"`` uses the synthetic
+            voiced-speech message from
+            :func:`torchsig.signals.builders.analog_messages.voice_message`.
 
     Returns:
         np.ndarray: AM modulated signal at the appropriate bandwidth.
@@ -41,6 +52,7 @@ def am_modulator(
     Raises:
         ValueError: If bandwidth is not positive or exceeds sample_rate/2.
         ValueError: If am_mode is not one of the supported modes.
+        ValueError: If message_model is not one of the supported models.
 
     Examples:
         >>> rng = np.random.default_rng(42)
@@ -56,6 +68,7 @@ def am_modulator(
         raise ValueError("bandwidth must be less than sample_rate/2")
     if am_mode not in ["dsb", "dsb-sc", "lsb", "usb"]:
         raise ValueError("am_mode must be one of: 'dsb', 'dsb-sc', 'lsb', 'usb'")
+    validate_analog_message_model(message_model)
 
     # Create random number generator if not provided
     if rng is None:
@@ -64,12 +77,17 @@ def am_modulator(
     # Determine number of samples for modulation
     num_samples_mod = 2 * num_samples if "lsb" in am_mode or "usb" in am_mode else num_samples
 
+    # Message bandwidth, i.e. the cutoff of the bandwidth-limiting filter
+    cutoff = bandwidth / 2
+
     # Generate random message signal
-    message = rng.normal(0, 1, num_samples_mod).astype(TorchSigComplexDataType)
+    if message_model == "voice":
+        message = voice_message(num_samples_mod, cutoff, sample_rate, rng).astype(TorchSigComplexDataType)
+    else:
+        message = rng.normal(0, 1, num_samples_mod).astype(TorchSigComplexDataType)
     message = message / np.sqrt(np.mean(np.abs(message) ** 2))  # Scale to unit power
 
     # Design bandwidth-limiting filter
-    cutoff = bandwidth / 2
     max_transition_bandwidth = (sample_rate / 2) - cutoff
     transition_bandwidth = rng.uniform(0.05, 0.25) * max_transition_bandwidth / 2
     lpf = low_pass_iterative_design(
@@ -120,6 +138,8 @@ class AMSignalGenerator(BaseSignalGenerator):
                 - bandwidth_max: Maximum bandwidth (Hz)
                 - signal_duration_in_samples_min: Minimum signal duration (samples)
                 - signal_duration_in_samples_max: Maximum signal duration (samples)
+                - analog_message_model (optional): ``"noise"`` (default) or
+                  ``"voice"``; usually inherited from the dataset metadata
 
         Raises:
             ValueError: If required metadata fields are missing or invalid.
@@ -152,6 +172,9 @@ class AMSignalGenerator(BaseSignalGenerator):
         )
         bandwidth = self.random_generator.integers(low=self["bandwidth_min"], high=self["bandwidth_max"] + 1)
         am_mode = self["am_mode"]
+        message_model = validate_analog_message_model(get_optional_metadata(self, ANALOG_MESSAGE_MODEL_KEY, DEFAULT_ANALOG_MESSAGE_MODEL))
+        # only pass non-default options so the default call is unchanged
+        modulator_options = {} if message_model == DEFAULT_ANALOG_MESSAGE_MODEL else {"message_model": message_model}
 
         # Generate signal
         signal_data = am_modulator(
@@ -160,6 +183,7 @@ class AMSignalGenerator(BaseSignalGenerator):
             sample_rate,
             num_iq_samples_signal,
             self.random_generator,
+            **modulator_options,
         )
 
         return Signal(data=signal_data, center_freq=0, bandwidth=bandwidth)

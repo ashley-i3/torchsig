@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import numpy as np
 
-from torchsig.signals.builder import BaseSignalGenerator
+from torchsig.signals.builder import BaseSignalGenerator, get_optional_metadata
+from torchsig.signals.builders.analog_messages import (
+    ANALOG_MESSAGE_MODEL_KEY,
+    DEFAULT_ANALOG_MESSAGE_MODEL,
+    validate_analog_message_model,
+    voice_message,
+)
 from torchsig.signals.signal_types import Signal
 from torchsig.utils.dsp import (
     TorchSigComplexDataType,
@@ -20,6 +26,7 @@ def fm_modulator(
     sample_rate: float,
     num_samples: int,
     rng: np.random.Generator | None = None,
+    message_model: str = DEFAULT_ANALOG_MESSAGE_MODEL,
 ) -> np.ndarray:
     """Frequency Modulator (FM) signal generator.
 
@@ -32,6 +39,10 @@ def fm_modulator(
         sample_rate: Sampling rate for the IQ signal (Hz).
         num_samples: Number of IQ samples to produce.
         rng: Random number generator for reproducibility. If None, creates a new default generator.
+        message_model: Message (audio) model to modulate. ``"noise"`` (default)
+            uses band-limited Gaussian noise; ``"voice"`` uses the synthetic
+            voiced-speech message from
+            :func:`torchsig.signals.builders.analog_messages.voice_message`.
 
     Returns:
         np.ndarray: FM modulated signal at the appropriate bandwidth.
@@ -40,6 +51,7 @@ def fm_modulator(
         ValueError: If bandwidth or sample_rate are not positive.
         ValueError: If bandwidth exceeds sample_rate.
         ValueError: If num_samples is not positive.
+        ValueError: If message_model is not one of the supported models.
 
     Examples:
         >>> rng = np.random.default_rng(42)
@@ -56,6 +68,7 @@ def fm_modulator(
         raise ValueError("bandwidth must be less than or equal to sample_rate")
     if num_samples <= 0:
         raise ValueError("num_samples must be positive")
+    validate_analog_message_model(message_model)
 
     # Create random number generator if not provided
     if rng is None:
@@ -71,7 +84,7 @@ def fm_modulator(
     fmax = fdev / mod_index
 
     # Generate and scale message signal
-    message = rng.normal(0, 1, num_samples)
+    message = voice_message(num_samples, fmax, sample_rate, rng) if message_model == "voice" else rng.normal(0, 1, num_samples)
     message = message / np.sqrt(np.mean(np.abs(message) ** 2))  # Scale to unit power
 
     # Design LPF to limit frequencies
@@ -102,6 +115,8 @@ class FMSignalGenerator(BaseSignalGenerator):
                 - bandwidth_max: Maximum full, two-sided bandwidth (Hz)
                 - signal_duration_in_samples_min: Minimum signal duration (samples)
                 - signal_duration_in_samples_max: Maximum signal duration (samples)
+                - analog_message_model (optional): ``"noise"`` (default) or
+                  ``"voice"``; usually inherited from the dataset metadata
 
         Raises:
             ValueError: If required metadata fields are missing or invalid.
@@ -133,7 +148,11 @@ class FMSignalGenerator(BaseSignalGenerator):
         )
         bandwidth = self.random_generator.integers(low=self["bandwidth_min"], high=self["bandwidth_max"] + 1)
 
+        message_model = validate_analog_message_model(get_optional_metadata(self, ANALOG_MESSAGE_MODEL_KEY, DEFAULT_ANALOG_MESSAGE_MODEL))
+        # only pass non-default options so the default call is unchanged
+        modulator_options = {} if message_model == DEFAULT_ANALOG_MESSAGE_MODEL else {"message_model": message_model}
+
         # Generate signal
-        signal_data = fm_modulator(bandwidth, sample_rate, num_iq_samples_signal, self.random_generator)
+        signal_data = fm_modulator(bandwidth, sample_rate, num_iq_samples_signal, self.random_generator, **modulator_options)
 
         return Signal(data=signal_data, center_freq=0, bandwidth=bandwidth)

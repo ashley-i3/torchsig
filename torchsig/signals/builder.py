@@ -7,7 +7,30 @@ from torchsig.utils.abstractions import HierarchicalMetadataObject
 if TYPE_CHECKING:
     from torchsig.signals import Signal
 
-__all__ = ["BaseSignalGenerator", "ConcatSignalGenerator"]
+__all__ = ["BaseSignalGenerator", "ConcatSignalGenerator", "get_optional_metadata"]
+
+
+def get_optional_metadata(metadata_object: Any, key: str, default: Any) -> Any:
+    """Looks up an optional metadata field, falling back to a default.
+
+    Signal generators inherit metadata from their parents (typically the
+    dataset), so optional dataset-level settings such as
+    ``analog_message_model`` can be read with this helper without making them
+    required fields.
+
+    Args:
+        metadata_object: Object supporting ``metadata_object[key]`` lookups,
+            e.g. a ``BaseSignalGenerator``.
+        key: Metadata key to look up.
+        default: Value returned when ``key`` is not present.
+
+    Returns:
+        The metadata value for ``key``, or ``default`` if it is missing.
+    """
+    try:
+        return metadata_object[key]
+    except (KeyError, AttributeError):
+        return default
 
 
 class BaseSignalGenerator(HierarchicalMetadataObject):

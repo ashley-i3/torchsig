@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from torchsig.signals.builder import BaseSignalGenerator
+from torchsig.signals.builder import BaseSignalGenerator, get_optional_metadata
 from torchsig.signals.builders.constellation_maps import all_symbol_maps
 from torchsig.signals.signal_lists import TorchSigSignalLists
 from torchsig.signals.signal_types import Signal
@@ -16,7 +16,64 @@ from torchsig.utils.dsp import (
     slice_tail_to_length,
 )
 
-__all__ = ["OFDMSignalGenerator", "ofdm_modulator", "ofdm_modulator_baseband"]
+__all__ = [
+    "DEFAULT_OFDM_CYCLIC_PREFIX_MODE",
+    "OFDM_CYCLIC_PREFIX_MODES",
+    "OFDM_CYCLIC_PREFIX_MODE_KEY",
+    "REALISTIC_CYCLIC_PREFIX_DIVISORS",
+    "OFDMSignalGenerator",
+    "ofdm_modulator",
+    "ofdm_modulator_baseband",
+    "realistic_cyclic_prefix_len",
+    "validate_ofdm_cyclic_prefix_mode",
+]
+
+OFDM_CYCLIC_PREFIX_MODE_KEY = "ofdm_cyclic_prefix_mode"
+"""Dataset metadata key selecting how the OFDM generator chooses cyclic prefixes."""
+
+DEFAULT_OFDM_CYCLIC_PREFIX_MODE = "random"
+"""Default (legacy) mode: a cyclic prefix with probability 0.5, of random length 2..N/2."""
+
+OFDM_CYCLIC_PREFIX_MODES = ("random", "realistic")
+"""Supported cyclic prefix modes."""
+
+REALISTIC_CYCLIC_PREFIX_DIVISORS = (4, 8, 16, 32)
+"""In ``"realistic"`` mode the cyclic prefix length is ``N // d`` for ``d`` drawn from these."""
+
+
+def validate_ofdm_cyclic_prefix_mode(cyclic_prefix_mode: str) -> str:
+    """Validate an OFDM cyclic prefix mode name.
+
+    Args:
+        cyclic_prefix_mode: Name of the cyclic prefix mode.
+
+    Returns:
+        str: The validated mode name.
+
+    Raises:
+        ValueError: If ``cyclic_prefix_mode`` is not one of ``OFDM_CYCLIC_PREFIX_MODES``.
+    """
+    if cyclic_prefix_mode not in OFDM_CYCLIC_PREFIX_MODES:
+        raise ValueError(f"{OFDM_CYCLIC_PREFIX_MODE_KEY} must be one of {list(OFDM_CYCLIC_PREFIX_MODES)}, got {cyclic_prefix_mode!r}")
+    return cyclic_prefix_mode
+
+
+def realistic_cyclic_prefix_len(num_subcarriers: int, rng: np.random.Generator) -> int:
+    """Draws a realistic cyclic prefix length (before oversampling).
+
+    Common OFDM standards use cyclic prefixes of 1/4, 1/8, 1/16 or 1/32 of the
+    useful symbol length (e.g. 802.11a/g, DVB-T, LTE extended/normal CP).
+
+    Args:
+        num_subcarriers: Number of subcarriers ``N`` (useful symbol length).
+        rng: Random number generator.
+
+    Returns:
+        int: ``max(1, N // d)`` for ``d`` drawn uniformly from
+        ``REALISTIC_CYCLIC_PREFIX_DIVISORS``.
+    """
+    divisor = REALISTIC_CYCLIC_PREFIX_DIVISORS[int(rng.integers(0, len(REALISTIC_CYCLIC_PREFIX_DIVISORS)))]
+    return max(1, int(num_subcarriers) // divisor)
 
 
 def ofdm_modulator_baseband(
@@ -198,6 +255,10 @@ class OFDMSignalGenerator(BaseSignalGenerator):
                 - num_subcarriers: Number of subcarriers
                 - signal_duration_in_samples_min: Minimum signal duration (samples)
                 - signal_duration_in_samples_max: Maximum signal duration (samples)
+                - ofdm_cyclic_prefix_mode (optional): ``"random"`` (default;
+                  cyclic prefix with probability 0.5, length 2..N/2) or
+                  ``"realistic"`` (always a cyclic prefix of N/4, N/8, N/16 or
+                  N/32); usually inherited from the dataset metadata
 
         Raises:
             ValueError: If required metadata fields are missing or invalid.
@@ -231,8 +292,13 @@ class OFDMSignalGenerator(BaseSignalGenerator):
         bandwidth = self.random_generator.integers(low=self["bandwidth_min"], high=self["bandwidth_max"] + 1)
         num_subcarriers = self["num_subcarriers"]
 
-        has_cyclic_prefix = bool(self.random_generator.uniform(0, 1) >= 0.50)
-        cyclic_prefix_len = int(self.random_generator.integers(2, int(num_subcarriers / 2))) if has_cyclic_prefix else 0
+        cyclic_prefix_mode = validate_ofdm_cyclic_prefix_mode(get_optional_metadata(self, OFDM_CYCLIC_PREFIX_MODE_KEY, DEFAULT_OFDM_CYCLIC_PREFIX_MODE))
+        if cyclic_prefix_mode == "realistic":
+            has_cyclic_prefix = True
+            cyclic_prefix_len = realistic_cyclic_prefix_len(num_subcarriers, self.random_generator)
+        else:
+            has_cyclic_prefix = bool(self.random_generator.uniform(0, 1) >= 0.50)
+            cyclic_prefix_len = int(self.random_generator.integers(2, int(num_subcarriers / 2))) if has_cyclic_prefix else 0
 
         # Generate signal
         signal_data = ofdm_modulator(
